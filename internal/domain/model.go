@@ -24,20 +24,22 @@ type BlockRef struct {
 	Slot   uint64 `json:"slot,string"`
 }
 type Manifest struct {
-	Version       int               `json:"version"`
-	ID            string            `json:"id"`
-	Profile       string            `json:"profile"`
-	Network       string            `json:"network"`
-	AnchorRoot    string            `json:"anchor_root"`
-	AnchorEpoch   uint64            `json:"anchor_epoch,string"`
-	SlotsPerEpoch uint64            `json:"slots_per_epoch,string"`
-	MaxCommittees uint64            `json:"max_committees_per_slot,string"`
-	Forks         map[string]string `json:"forks"`
-	Blocks        []BlockRef        `json:"blocks"`
-	Target        int               `json:"target"`
-	Frozen        bool              `json:"frozen"`
-	Created       time.Time         `json:"created_at"`
-	Raw           []RawRef          `json:"raw"`
+	Version            int               `json:"version"`
+	ID                 string            `json:"id"`
+	Profile            string            `json:"profile"`
+	Network            string            `json:"network"`
+	AnchorRoot         string            `json:"anchor_root"`
+	AnchorEpoch        uint64            `json:"anchor_epoch,string"`
+	SlotsPerEpoch      uint64            `json:"slots_per_epoch,string"`
+	MaxCommittees      uint64            `json:"max_committees_per_slot,string"`
+	Forks              map[string]string `json:"forks"`
+	Blocks             []BlockRef        `json:"blocks"`
+	Target             int               `json:"target"`
+	Frozen             bool              `json:"frozen"`
+	Created            time.Time         `json:"created_at"`
+	Raw                []RawRef          `json:"raw"`
+	BeforeRun          string            `json:"before_run,omitempty"`
+	BeforeManifestHash string            `json:"before_manifest_hash,omitempty"`
 }
 
 func (m Manifest) Hash() string {

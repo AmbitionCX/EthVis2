@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const Version = "v0.3.0"
+const Version = "v0.3.1"
 
 func Run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
@@ -38,11 +38,13 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	kind := new(string)
 	*kind = "votes"
 	execute := new(bool)
+	before := new(string)
 	switch command {
 	case "plan":
 		f.StringVar(id, "run", "", "new frozen run id")
 		f.IntVar(count, "blocks", 0, "actual canonical core blocks")
 		f.StringVar(profile, "profile", domain.BlocksVotes, "blocks or blocks_votes")
+		f.StringVar(before, "before-run", "", "start strictly before this frozen run, following its oldest parent root")
 	case "collect", "verify", "status":
 		f.StringVar(id, "run", "", "frozen run id")
 	case "export":
@@ -93,7 +95,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		if *id == "" {
 			*id = "votes_" + time.Now().UTC().Format("20060102_150405")
 		}
-		m, e := pipeline.Plan(ctx, c, *id, *count, *profile)
+		m, e := pipeline.PlanBefore(ctx, c, *id, *count, *profile, *before)
 		if e != nil {
 			return e
 		}

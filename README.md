@@ -1,4 +1,4 @@
-# EthVis2 Collector v0.3
+# EthVis2 Collector v0.3.1
 
 Go **1.27.3** 采集，Node.js **24.22.1** 独立核验。默认采集完整共识层区块及 validator 的 attestation 包含明细；不请求奖励接口或全量 validator 注册表，不计算收益。ClickHouse 保存 typed facts，PostgreSQL 管理任务、依赖和 attempt，本地 gzip 保存完整原始响应。
 
@@ -9,7 +9,7 @@ source /home/chen/.g/env
 nvm use
 make build
 ./bin/ethvis-collector version
-# ethvis-collector v0.3.0 go1.27.3 schema=3
+# ethvis-collector v0.3.1 go1.27.3 schema=3
 ```
 
 现有 `.env` 保留使用，模板见 [.env.example](.env.example)。Teku 填 REST URL，PostgreSQL 填已有数据库 DSN，ClickHouse 填 HTTP URL（通常 8123，9000 通常是 native TCP）。程序自行解析 `.env`，不执行 shell 展开；已有进程环境变量优先。不需要 Docker 或 Python。
@@ -92,6 +92,30 @@ node analysis/verify-votes.mjs --input var/verification/smoke_votes_100
 使用 Node.js 24.22.1 离线读取第 5 步导出的目录，独立解码 bits、映射成员与位置、计算 AttestationData SSZ root，并逐条比对；不连接 Teku、PG 或 CH，不计算收益。成功输出 `votes_verified: true`，失败返回非 0。
 
 本次文档调整未执行上述真实清理或采集命令。
+
+## 已有批次之前继续回填
+
+v0.3.1 新增 `plan --before-run`。例如已完成 `test_votes_10000`，再取它之前的 10000 个实际区块，逐条执行：
+
+```bash
+./bin/ethvis-collector plan --run test_votes_10000_prev_01 \
+  --blocks 10000 --profile blocks_votes --before-run test_votes_10000
+```
+
+此模式读取 RUNS_DIR 中前批 manifest，找到最小 slot 的区块，从它的 **parent root** 开始回溯。新批次最大块正好是前批最小块的父块，正确跨过空 slots；核心区块不重叠。前批文件保持不变，新 manifest 保存前批 run/hash 来源。同名重新 plan 必须保留相同 `--before-run`；恢复 collect 只需要新 run 名。
+
+```bash
+WORKERS=1 STATE_WORKERS=1 HTTP_TIMEOUT_SECONDS=10000 \
+  ./bin/ethvis-collector collect --run test_votes_10000_prev_01
+```
+
+```bash
+./bin/ethvis-collector verify --run test_votes_10000_prev_01
+```
+
+不需要 reset/init，不合并或覆盖前批 publication。再往前一批时，使用另一个新 run 名，并把 `--before-run` 指向 `test_votes_10000_prev_01`。未指定 `--before-run` 时依然从当前最新 finalized 锚点规划。
+
+Go `verify` 应用于每个批次。Export 是创建离线核验副本，不是把数据正式写入数据库所必需的步骤；Node verifier 用另一份实现重算 bits/成员位置/SSZ data root，能发现行数校验发现不了的映射错误。Export + Node 不影响下一批采集，适合首轮、新 fork、解析逻辑变化时完整执行；大批次会产生额外磁盘与扫描成本，需按实际核验要求安排。现有 verifier 是完整核验，尚无“随机抽样核验”开关。
 
 ## 两个 profile 与完成语义
 

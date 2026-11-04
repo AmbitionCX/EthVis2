@@ -43,6 +43,9 @@ func TestPlanFinalizedWithoutRewardWindowOrStates(t *testing.T) {
 			if n == 9 {
 				slot = 8
 			}
+			if n < 9 {
+				slot = n - 2
+			}
 			parent := n - 1
 			if n == 10 {
 				parent = 9
@@ -68,6 +71,44 @@ func TestPlanFinalizedWithoutRewardWindowOrStates(t *testing.T) {
 	if _, e = Plan(t.Context(), c, "smoke", 2, domain.Blocks); e == nil {
 		t.Fatal("changed frozen profile")
 	}
+	originalPath, _ := c.ManifestPath("smoke")
+	originalBytes, err := os.ReadFile(originalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := PlanBefore(t.Context(), c, "older", 2, domain.BlocksVotes, "smoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older.Blocks[1].Root != m.Blocks[0].Parent || older.Blocks[1].Slot != 6 || older.BeforeManifestHash != m.Hash() {
+		t.Fatalf("wrong historical boundary %+v", older)
+	}
+	for _, b := range older.Blocks {
+		for _, old := range m.Blocks {
+			if b.Root == old.Root {
+				t.Fatal("overlap")
+			}
+		}
+	}
+	after, _ := os.ReadFile(originalPath)
+	if string(after) != string(originalBytes) {
+		t.Fatal("previous manifest modified")
+	}
+	callsBefore := calls.Load()
+	again, err := PlanBefore(t.Context(), c, "older", 2, domain.BlocksVotes, "smoke")
+	if err != nil || again.Hash() != older.Hash() || calls.Load() != callsBefore {
+		t.Fatal("before-run frozen replay", err)
+	}
+	if _, err = Plan(t.Context(), c, "older", 2, domain.BlocksVotes); err == nil {
+		t.Fatal("omitted before-run accepted for existing historical run")
+	}
+	if _, err = PlanBefore(t.Context(), c, "smoke", 2, domain.BlocksVotes, "smoke"); err == nil {
+		t.Fatal("self reference accepted")
+	}
+	if _, err = PlanBefore(t.Context(), c, "new", 2, domain.BlocksVotes, "missing"); err == nil {
+		t.Fatal("missing reference accepted")
+	}
+
 }
 func TestRawResumeDecodeAndCommitteeQuery(t *testing.T) {
 	var calls atomic.Int64

@@ -1,8 +1,8 @@
 # EthVis2 数据收集器代码设计
 
-修订日期：2026-10-30。
+修订日期：2026-11-04。
 
-本文规定采集器实现契约和后续目标。活动 CLI 已切换到 v0.3.0（schema v3）：Go 1.27.3 采集、Node.js 24.22.1 独立核验，ClickHouse 为分析事实库、PostgreSQL 为控制库、本地 gzip 保存原始响应。第 16 节记录本轮实际实现和验证边界；运行说明见 [README](../README.md)。
+本文规定采集器实现契约和后续目标。活动 CLI 已切换到 v0.3.1（schema v3）：Go 1.27.3 采集、Node.js 24.22.1 独立核验，ClickHouse 为分析事实库、PostgreSQL 为控制库、本地 gzip 保存原始响应。第 16 节记录本轮实际实现和验证边界；运行说明见 [README](../README.md)。
 
 本轮优先目标：冻结近期已 finalized 的区间，先用 100 个实际 canonical blocks 跑通，再扩展到 100000 个；完整保存区块内容，并将 aggregated attestations 展开为可按 validator 查询的投票包含记录，用于重构旧 EthVis 弧形图。收益明细、余额和收益聚合独立推进。
 
@@ -522,3 +522,14 @@ Node 独立读取原始 aggregate 和委员会，重新解码并构造成员包�
 - 已实现完整按块 votes export、文件 checksum、原始响应证据、Node 独立逐成员核验，精确整数以字符串/BigInt 处理。实际 Node 入口为 `--input DIRECTORY`。
 - 已实现显式 reset（默认 dry run、`--execute` 执行）、init；100 块测试由用户逐条手动执行，不提供连续执行脚本；自动文件清理限制为仓库 var 下非符号链接路径。测试对象授权保留，但没有执行用户数据清理。
 - 已通过 Go 1.27.3 编译、race tests、vet、Node 24.22.1 tests 和 Go→Node 离线核验/缺成员故障注入。新增真实 PG/CH 集成测试需专用空测试库和显式测试变量，当前跳过；真实 Teku + 两库的 100 块流程尚待运行。
+
+
+## 17. v0.3.1 连续历史回填
+
+新增 Plan 参数 `--before-run <previous-run>`，从该本地 frozen manifest 中最小块的 parent root 开始取 N 个实际块，创建独立的新 run。对比并核验前批的网络、preset 与 canonical boundary header；新批次上界 root 必须等于前批最小块 parent，最大 slot 必须小于前批最小 slot，不能用 slot-1 假定连续出块。到 genesis 后不足 N 时明确失败，不提交不完整 manifest。
+
+新 manifest 可选保存 `before_run`、`before_manifest_hash`；字段使用 omitempty，未指定时不会改变已有 v3 manifest 的 JSON/hash，所以旧 run 的 verify/export 不需要重建 schema 或重写 publication。AnchorRoot 仍为新范围的最大块，AnchorEpoch 记录规划时观测的 finalized epoch；回填范围通过前批冻结来源证明其 ancestry，收集时继续检查该上界 canonical。
+
+同名 plan 必须保持 count/profile/before-run 相同，前批 hash 和边界也须匹配；重复读取已 frozen 清单不再请求节点。collect/resume/verify 无需再次指定 before-run。各批次保存独立 task/attempt/publication，前批记录不被改动；委员会支持数据可能跨批次重复，核心区块按 parent 边界保证无重叠。
+
+Export/Node 独立核验是独立的质量审查路径，不是采集下一批的运行依赖；每批仍应先执行 Go verify。Node 和 Go 复用同一原始区块/委员会输入，独立的是解码与映射实现，不构成另一节点或 BLS 共识验证。
