@@ -119,7 +119,12 @@ func syncDir(p string) error {
 	defer d.Close()
 	return d.Sync()
 }
-func AtomicJSON(path string, v any) error {
+func AtomicJSON(path string, v any) error { return atomicJSON(path, v, false) }
+
+// AtomicJSONCreate commits only if the target does not exist, including races.
+func AtomicJSONCreate(path string, v any) error { return atomicJSON(path, v, true) }
+
+func atomicJSON(path string, v any, noReplace bool) error {
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
@@ -140,7 +145,12 @@ func AtomicJSON(path string, v any) error {
 	if e = f.Close(); e != nil {
 		return e
 	}
-	if e = os.Rename(f.Name(), path); e != nil {
+	if noReplace {
+		e = os.Link(f.Name(), path)
+	} else {
+		e = os.Rename(f.Name(), path)
+	}
+	if e != nil {
 		return e
 	}
 	return syncDir(filepath.Dir(path))

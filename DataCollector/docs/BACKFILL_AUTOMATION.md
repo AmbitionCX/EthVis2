@@ -1,6 +1,6 @@
 # 连续历史回填与故障定位
 
-日期：2026-12-08。采集器代码已移至 `DataCollector/`；以下在采集器目录运行。如果服务器仍采用旧布局，进入包含 `.env`、`bin/`、`scripts/` 的目录即可。
+日期：2026-12-09。采集器代码已移至 `DataCollector/`；以下在采集器目录运行。如果服务器仍采用旧布局，进入包含 `.env`、`bin/`、`scripts/` 的目录即可。
 
 用户现在已明确需要批次自动化，新增 `scripts/backfill.sh`。它不执行 reset/init/export/Node 核验，只将已经跑通的 Plan → Collect → Status → Go Verify 按编号串行执行。
 
@@ -50,35 +50,60 @@ Status 在 Verify 之前返回 `profile_complete: false` 是正常状态，脚�
 
 ## 3. 后台执行与停止
 
-有限批次只需要一个常驻 Bash 进程，不必每隔几分钟再调度一次。
+当前推荐 **tmux**：直接看原始终端，适合仍在观察错误、每次限定结束编号的采集。需要开机启动和系统级状态管理时用 **systemd**；已有 PM2 环境时也可以用 **PM2**，但要禁用其默认自动重启。nohup 保留为简单备选。四种方式只选一种；本项目的 flock 会拒绝重复脚本，但不应依赖互斥锁反复试启动。
+
+### 3.1 tmux：推荐用于当前采集
+
+已有 nohup 任务不会因为新建 tmux 会话而自动进入会话。先监控原日志即可；需要切换启动方式时，等待原任务完成或正常停止后，从实际未完成编号恢复，不并行启动第二份。
+
+在采集器目录创建会话，再在会话内启动脚本：
 
 ```bash
-mkdir -p var
-nohup bash scripts/backfill.sh --start 9 --end 20 > var/backfill-launch.log 2>&1 &
+tmux new-session -s ethvis-backfill -c "$PWD"
 ```
-
-紧接着保存上条命令的 PID：
 
 ```bash
-echo $! > var/backfill.pid
+bash scripts/backfill.sh --start 9 --end 20
 ```
 
-关闭 SSH 不会结束 nohup 进程。它不会在服务器重启后自动恢复。查看启动日志：
+按 Ctrl+b，松开后再按 d，脱离会话；SSH 断开后脚本仍运行。重新登录后执行 `tmux attach-session -t ethvis-backfill`。已有会话时直接 attach，不再 new 同名会话。tmux 不会在服务器重启后恢复进程。[官方说明](https://github.com/tmux/tmux/wiki/Getting-Started)
+
+需要停止时，在采集窗格按 Ctrl+C，等待脚本写中断报告并回到 shell，再决定是否关闭会话。任务完成或失败后 shell 保留，不能仅凭 tmux ls 看到会话就认为采集仍在运行。失败后根据 failure.json 中的 resume_start 重跑脚本，不新建范围或清库。
+
+### 3.2 PM2：已有 PM2 环境时可选
+
+PM2 支持 Bash 程序。以绝对脚本路径启动，避免当前目录歧义；脚本自行切换到采集器目录：
 
 ```bash
-tail -f var/backfill-launch.log
+pm2 start "$PWD/scripts/backfill.sh" \
+  --name ethvis-backfill \
+  --interpreter /usr/bin/bash \
+  --no-autorestart \
+  --kill-timeout 120000 \
+  -- --start 9 --end 20
 ```
 
-需要停止时，先确认 PID 对应本次脚本，避免旧 pid 文件被复用：
+管理命令：
 
 ```bash
-ps -p "$(cat var/backfill.pid)" -o pid,lstart,args
-kill -TERM "$(cat var/backfill.pid)"
+pm2 list
+pm2 logs ethvis-backfill --lines 100
+pm2 monit
 ```
 
-脚本将 TERM 转发给当前 collector，等待其退出并写 interrupted 报告。不要优先使用 `kill -9`；中断后按同一 run 恢复，不重做 Plan 或清库。
+```bash
+pm2 stop ethvis-backfill
+```
 
-如需开机自动启动，可将脚本交给 systemd；以下为单独创建的服务示例（将 `/ABS/PATH/DataCollector` 改成服务器真实路径）：
+PM2 默认会重启退出的程序，本任务应关闭自动重启，将瞬态重试交给脚本，避免已完成范围或存储/校验错误被外层无限重新启动。kill-timeout 单位毫秒，此处给正常退出最多 120 秒。详情见 [Restart Strategies](https://pm2.keymetrics.io/docs/usage/restart-strategies/)、[Graceful Stop](https://pm2.keymetrics.io/docs/usage/signals-clean-restart/)。
+
+PM2 的 online/monit 是进程状态/资源视图，不是数据库采集进度；同时查看第 4 节中的 JSON 和日志。观察 pm2 logs 时 Ctrl+C 只退出日志查看。改变 start/end 时先删除这一个 PM2 登记再带新参数启动：例如先 `pm2 delete ethvis-backfill`，再用上述命令传 `--start 12 --end 20`。删除 PM2 登记不会删数据库或归档。
+
+PM2 开机恢复另需 startup/save 配置，不是执行 start 后自动具备；有限任务不默认保存为开机反复执行。此类系统级托管优先采用下一节的 systemd。不要开启 watch、定时 restart 或 cluster 多实例。
+
+### 3.3 systemd：长期无人值守与开机启动
+
+将 `/ABS/PATH/DataCollector` 替换成真实采集器绝对路径，将 User 改成拥有归档/日志目录和 .env 读取权限的用户：
 
 ```ini
 [Unit]
@@ -102,9 +127,66 @@ TimeoutStopSec=120
 WantedBy=multi-user.target
 ```
 
-将其保存为 `/etc/systemd/system/ethvis-backfill.service` 后，手动执行 daemon-reload、enable、start。查看状态用 `systemctl status ethvis-backfill`，查看日志用 `journalctl -u ethvis-backfill -f`，停止用 `systemctl stop ethvis-backfill`。不要同时用 nohup 和 systemd 启动。`Restart=no` 是有意设置：空间不足、配置或校验失败后先排查，不无限自动重启；正常完成有限范围后也不重复启动。重新开机启动该服务会从配置的 start 编号再检查，已有完整批次可恢复但不免除重读核验开销；建议根据实际进度修改 start。
+手动保存为 `/etc/systemd/system/ethvis-backfill.service` 后：
 
-以上服务仅是操作示例，本轮没有写入系统目录或启动任何采集服务。
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable ethvis-backfill.service
+sudo systemctl start ethvis-backfill.service
+```
+
+查看状态和日志：
+
+```bash
+systemctl status ethvis-backfill.service --no-pager
+journalctl -u ethvis-backfill.service -f
+```
+
+停止：
+
+```bash
+sudo systemctl stop ethvis-backfill.service
+```
+
+若以后不再需要开机启动：
+
+```bash
+sudo systemctl disable ethvis-backfill.service
+```
+
+enable 管开机启动，start 管立即启动；disable 不会停止正在运行的进程。Restart=no 是有意设置：空间不足、配置或校验失败后先排查，不无限自动重启，正常完成有限范围后也不重复执行。[官方服务说明](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Restart=)
+
+服务器重启后，已 enable 的服务会从 ExecStart 指定的 start 编号重新检查，不会自动把 start 改成 failure.json 的 resume_start。完成的数据可恢复，但重读和核验仍有开销；根据实际进度修改 unit 中的 start，执行 daemon-reload 后再 start。网络在线也不等于 Teku/数据库已经就绪，服务失败时先看日志和依赖服务状态。本轮只提供配置示例，没有创建或启动系统服务。
+
+### 3.4 nohup：简单备选
+
+注意以下是两条独立命令，不能写成 `mkdir -p var nohup ...`：
+
+```bash
+mkdir -p var
+nohup bash scripts/backfill.sh --start 9 --end 20 > var/backfill-launch.log 2>&1 &
+```
+
+紧接着保存 PID：
+
+```bash
+echo $! > var/backfill.pid
+```
+
+关闭 SSH 后继续运行，不会在服务器重启后自动恢复。查看输出：
+
+```bash
+tail -f var/backfill-launch.log
+```
+
+停止前确认 pid 对应此次脚本，避免旧 pid 文件被复用：
+
+```bash
+ps -p "$(cat var/backfill.pid)" -o pid,lstart,args
+kill -TERM "$(cat var/backfill.pid)"
+```
+
+脚本会转发 TERM、等待当前 collector 退出并写中断报告。
 
 ## 4. 日志目录与排查顺序
 
@@ -173,6 +255,9 @@ cat var/backfill/latest/votes_pre9/error-excerpt.log
 分类是文本匹配的自动化决策，不等于查明根因。计划和 Verify 不自动循环重试；修复原因后重跑同一范围即可。Collect 失败时本批后的 run 不会被规划，也不会删除 manifest、归档或数据库结果。
 
 ## 5. 从失败批次继续
+
+如果错误为 `load --before-run ... no such file or directory`，先确认工作目录与 RUNS_DIR；若本地 var/runs 被误删，更新并构建 v0.3.2 后运行 `./bin/ethvis-collector restore-manifest --all`，从 PG 保存的完整 manifest/hash 恢复已登记清单，再重新启动脚本。命令只恢复 frozen JSON，不恢复 archive/publication/checkpoint。整个 var 被删且旧批次尚未完成时，需要先检查原始归档，不能仅凭 manifest 恢复就宣称旧批次可直接续跑；详见 [README 的恢复说明](../README.md#本地-var--manifest-误删后的恢复)。
+
 
 例如 failure.json 显示 run=`votes_pre12`、resume_start=`12`：
 

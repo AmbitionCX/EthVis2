@@ -41,6 +41,9 @@ func LoadManifest(c config.Config, id string) (domain.Manifest, error) {
 		return m, e
 	}
 	if e = beacon.LoadJSON(p, &m); e != nil {
+		if errors.Is(e, os.ErrNotExist) {
+			return m, fmt.Errorf("%w; if this run was registered in PostgreSQL, recover it with restore-manifest --run %s", e, id)
+		}
 		return m, e
 	}
 	if m.ID != id {

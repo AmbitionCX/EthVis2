@@ -1,4 +1,4 @@
-# EthVis2 Collector v0.3.1
+# EthVis2 Collector v0.3.2
 
 Go **1.27.3** 采集，Node.js **24.22.1** 独立核验。默认采集完整共识层区块及 validator 的 attestation 包含明细；不请求奖励接口或全量 validator 注册表，不计算收益。ClickHouse 保存 typed facts，PostgreSQL 管理任务、依赖和 attempt，本地 gzip 保存完整原始响应。
 
@@ -9,7 +9,7 @@ source /home/chen/.g/env
 nvm use
 make build
 ./bin/ethvis-collector version
-# ethvis-collector v0.3.1 go1.27.3 schema=3
+# ethvis-collector v0.3.2 go1.27.3 schema=3
 ```
 
 现有 `.env` 保留使用，模板见 [.env.example](.env.example)。Teku 填 REST URL，PostgreSQL 填已有数据库 DSN，ClickHouse 填 HTTP URL（通常 8123，9000 通常是 native TCP）。程序自行解析 `.env`，不执行 shell 展开；已有进程环境变量优先。不需要 Docker 或 Python。
@@ -117,6 +117,43 @@ WORKERS=1 STATE_WORKERS=1 HTTP_TIMEOUT_SECONDS=10000 \
 
 Go `verify` 应用于每个批次。Export 是创建离线核验副本，不是把数据正式写入数据库所必需的步骤；Node verifier 用另一份实现重算 bits/成员位置/SSZ data root，能发现行数校验发现不了的映射错误。Export + Node 不影响下一批采集，适合首轮、新 fork、解析逻辑变化时完整执行；大批次会产生额外磁盘与扫描成本，需按实际核验要求安排。现有 verifier 是完整核验，尚无“随机抽样核验”开关。
 
+## 本地 var / manifest 误删后的恢复
+
+`load --before-run: open var/runs/votes_pre8.json: no such file or directory` 表示当前配置的 RUNS_DIR 中找不到前批 frozen manifest，也可能是目录/工作目录改变。先确认在正确的采集器目录，使用原来的 `.env` 和 RUNS_DIR，不要 reset/init，也不要以同名重新从最新 finalized 规划旧批次。
+
+已登记的 run 在 PG `public.ethvis_runs` 中保存了完整 manifest 和 hash。v0.3.2 新增显式恢复命令；更新源码并 make build 后，可先只恢复一批：
+
+```bash
+./bin/ethvis-collector restore-manifest --run votes_pre8 | jq .
+```
+
+如果整个 runs 目录都丢了，恢复全部 PG 已登记清单更合适：
+
+```bash
+./bin/ethvis-collector restore-manifest --all | jq .
+```
+
+命令使用 `.env` 的 POSTGRESQL_API，仅对 PG 执行 SELECT，不连接 Teku/CH，不修改任何数据库行。它校验 run ID、schema、parent chain 和原 manifest_hash，然后以原子且不覆盖已有文件的方式写到当前 RUNS_DIR。已有文件 hash 相同则保留；不同或损坏则报错，不自动覆盖。批量恢复遇到冲突会停止，此前恢复成功的文件保留。
+
+恢复后，先查询原批次状态：
+
+```bash
+./bin/ethvis-collector status --run votes_pre8 | jq .
+```
+
+若 votes_pre8 已完成，可从新批次 votes_pre9 继续，例如 `bash scripts/backfill.sh --start 9 --end 20`。无需重新采集前 8 批，仅凭前批完整清单就能确定新批次边界。若 PG 没有对应 run，命令会明确报错；可能是连错控制数据库、run 名不符、仅 Plan 但未开始 Collect，或控制数据也丢失，需要寻找服务器/备份中的原 manifest。
+
+**恢复范围仅限 `<run>.json`。** 整个 var 被删时，还可能丢失原始响应 archive、checkpoint、spool、publication/report 和日志，它们不会由此自动恢复：
+
+| 内容 | 当前处理 |
+| --- | --- |
+| PG 控制记录、CH 已发布事实 | 本地删 var 本身不删除数据库中的行；用 status/查询确认实际状态 |
+| RUNS_DIR 的 frozen manifest | 可从已登记 PG 记录校验恢复 |
+| ARCHIVE_DIR 原始 gzip | PG 只有路径/hash 等引用，不是正文；应从备份恢复，或另行设计按原 roots 补采，不能假称已经恢复 |
+| publication.json、报告和检查点 | 不在 restore-manifest 恢复范围，旧 run 的 Go verify/export 仍可能因此报缺文件 |
+
+因此：继续规划新的更早批次可以在清单恢复后进行，但若要恢复未完成旧批次或导出旧原始核验包，必须另外检查原始归档是否存在。不删除 complete 任务状态，也不为了补文件重置数据库。未来应将 ARCHIVE_DIR/RUNS_DIR 放在持久数据盘并备份；改变路径时要保留原 RawRef 指向的文件位置或单独处理路径迁移。
+
 ## 多批次自动回填
 
 已完成 `votes_pre8` 后，可用新脚本继续到指定编号。先预览，再执行：
@@ -131,7 +168,101 @@ bash scripts/backfill.sh --start 9 --end 20
 
 如果第 8 批还没完成，用 `--start 8` 恢复它。默认每批 10000 块，依次 Plan → Collect → Status → Go Verify，Verify 完整成功才增加编号。默认 WORKERS=1、STATE_WORKERS=1、HTTP_TIMEOUT_SECONDS=10000；瞬态 Collect 错误最多尝试 3 次、间隔 300 秒；磁盘满、权限、配置/校验错误立即停止。不会 reset/init/export，也不会启动 Node 核验。
 
-日志在 `var/backfill/latest/`，最新状态见 `progress.json`；失败见 `failure.json`，其 resume_start 指明恢复编号。更改 prefix/blocks/env 后不能直接当成原批次恢复。后台运行、systemd 示例和故障定位见 [连续回填说明](docs/BACKFILL_AUTOMATION.md)。脚本已有假采集器故障注入测试，本轮没有启动真实采集。
+日志在 `var/backfill/latest/`，最新状态见 `progress.json`；失败见 `failure.json`，其 resume_start 指明恢复编号。更改 prefix/blocks/env 后不能直接当成原批次恢复。脚本已有假采集器故障注入测试。
+
+### 后台运行方式：当前推荐 tmux
+
+| 方式 | SSH 断开后继续 | 服务器重启后启动 | 监控方式 | 本项目建议 |
+| --- | --- | --- | --- | --- |
+| tmux | 是，保留会话 | 否 | 重新连接原终端，直接看输出 | 当前有限批次采集首选 |
+| systemd | 是 | enable 服务后支持 | status、journal、进程组资源 | 长期无人值守或需开机启动时使用 |
+| PM2 | 是 | 需额外配置 startup/save | list、logs、monit | 已在使用 PM2 时可选 |
+| nohup | 是 | 否 | PID、文件日志 | 简单备选 |
+
+当前任务是有明确结束编号的批处理，脚本已管理重试和断点，推荐先用 tmux，方便随时回到现场看输出。需要系统级托管时再用 systemd。PM2 也能管理 Bash，但需要关闭自动重启，防止批次正常完成或遇到磁盘满等错误后反复执行；PM2 默认会对退出的进程执行自动重启。[tmux 官方说明](https://github.com/tmux/tmux/wiki/Getting-Started)、[PM2 重启策略](https://pm2.keymetrics.io/docs/usage/restart-strategies/)。
+
+### tmux：启动、断开、重新连接和停止
+
+如果旧的 nohup 任务已经在运行，不要再次启动同一段采集。tmux 新会话不会自动接管已有进程；可以先在 tmux 中 tail 旧日志进行监控，等原任务完成，或正常停止后按实际编号恢复，再改用 tmux 启动。
+
+以下在包含 `.env`、`bin/` 和 `scripts/` 的采集器目录执行（本地为 `DataCollector/`，服务器以实际目录为准）。如果尚未安装 tmux，可在 Ubuntu 上执行 `sudo apt install tmux`。
+
+创建并进入一个命名会话：
+
+```bash
+tmux new-session -s ethvis-backfill -c "$PWD"
+```
+
+进入 tmux 后，直接在前台运行，不加 nohup 或 `&`：
+
+```bash
+bash scripts/backfill.sh --start 9 --end 20
+```
+
+按 **Ctrl+b，松开后再按 d**，只脱离会话，采集继续。之后可以关闭 SSH。重新登录服务器后：
+
+```bash
+tmux ls
+tmux attach-session -t ethvis-backfill
+```
+
+停止采集时，重新 attach，在正在采集的窗格按 **Ctrl+C**。脚本会转发停止信号、记录中断，之后可从同一编号恢复。不要用 `exit`、关闭窗格或 kill-session 代替正常停止。任务完成或失败后会回到 tmux 内的 shell；**会话仍存在不代表采集仍在运行**。
+
+从另一个 SSH 终端进入采集器目录，可持续观察当前批次与阶段：
+
+```bash
+watch -n 5 'jq . var/backfill/latest/progress.json'
+```
+
+查看阶段开始/结束、重试和失败原因：
+
+```bash
+tail -f var/backfill/latest/runner.log
+```
+
+查看实时逐任务日志最直接的方法是 attach 原采集窗格；progress.json 的 log 字段也指向当前阶段日志。它在阶段变化时会更新，单次 tail 命令不会自动切换到下个文件。失败后：
+
+```bash
+jq . var/backfill/latest/failure.json
+```
+
+例如 resume_start 为 12，修复原因后在 tmux 内继续：
+
+```bash
+bash scripts/backfill.sh --start 12 --end 20
+```
+
+### PM2 或 systemd
+
+如果服务器已经用 PM2 管理任务，也可以在采集器目录执行：
+
+```bash
+pm2 start "$PWD/scripts/backfill.sh" \
+  --name ethvis-backfill \
+  --interpreter /usr/bin/bash \
+  --no-autorestart \
+  --kill-timeout 120000 \
+  -- --start 9 --end 20
+```
+
+查看和停止：
+
+```bash
+pm2 list
+pm2 logs ethvis-backfill --lines 100
+pm2 monit
+```
+
+```bash
+pm2 stop ethvis-backfill
+```
+
+`--no-autorestart` 保留脚本“错误需处理后再继续”的行为；`--kill-timeout 120000` 给退出和状态记录最多 120 秒，单位为毫秒。[PM2 停止说明](https://pm2.keymetrics.io/docs/usage/signals-clean-restart/)。PM2 的 online/monit 说明进程存活和资源使用，不能证明区块采集在推进；具体进度和验证结果仍查看 progress.json、runner.log、failure.json。`pm2 logs` 内按 Ctrl+C 只退出日志查看，停止任务应使用 pm2 stop。
+
+需要改成从第 12 批继续时，先 `pm2 delete ethvis-backfill`，再用上面的启动命令把 start 改为 12；不会删除链上采集数据，只移除 PM2 的进程登记。不要给该任务启用 watch、定时 restart 或 cluster 多实例。
+
+systemd 的完整 unit、开机启动、状态检查和停止命令，以及 nohup 备选方式见 [连续回填说明](docs/BACKFILL_AUTOMATION.md#3-后台执行与停止)。systemd 保持 `Restart=no`，让脚本内部仅重试允许的瞬态错误。tmux、PM2、systemd、nohup 四种方式选一种，不同时启动多份任务。上述方式都不会把历史进度只保存在终端中；恢复依据仍是数据库、原始归档和 frozen manifest。
+
 
 ## 两个 profile 与完成语义
 

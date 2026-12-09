@@ -214,3 +214,11 @@ func (p *Control) Maintenance(ctx context.Context) (func(), error) {
 		c.Release()
 	}, nil
 }
+
+// ReadManifest is SELECT-only; it does not register or reset tasks.
+func (p *Control) ReadManifest(ctx context.Context, id string) ([]byte, string, error) {
+	var data []byte
+	var hash string
+	e := p.Pool.QueryRow(ctx, "SELECT manifest,manifest_hash FROM public.ethvis_runs WHERE id=$1", id).Scan(&data, &hash)
+	return data, hash, e
+}

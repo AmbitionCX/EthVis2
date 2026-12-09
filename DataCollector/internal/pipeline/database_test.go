@@ -108,6 +108,16 @@ func TestDatabaseBlocksVotesRoundTrip(t *testing.T) {
 	if e != nil || report.Publication != again.Publication || again.Members != 8 {
 		t.Fatal("resume duplicated rows", again, e)
 	}
+	if restored, e := RestoreAllManifests(t.Context(), c); e != nil || len(restored) != 1 || !restored[0].Restored {
+		t.Fatal("restore saved PG manifest", restored, e)
+	}
+	manifestPath, _ := c.ManifestPath(m.ID)
+	if e = os.Remove(manifestPath); e != nil {
+		t.Fatal(e)
+	}
+	if restored, e := RestoreManifest(t.Context(), c, m.ID); e != nil || !restored.Restored || restored.Hash != m.Hash() {
+		t.Fatal("single-run restoration", restored, e)
+	}
 	export := filepath.Join(dir, "verification")
 	if e = ExportVotes(t.Context(), c, m, export); e != nil {
 		t.Fatal(e)

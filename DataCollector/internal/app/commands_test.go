@@ -21,3 +21,13 @@ func TestHelpAndInvalidFlagsDoNotReadEnvOrConnect(t *testing.T) {
 		t.Fatal("unknown command")
 	}
 }
+
+func TestRestoreHelpDoesNotReadEnvOrConnect(t *testing.T) {
+	var out bytes.Buffer
+	if e := Run(t.Context(), []string{"restore-manifest", "--help"}, &out); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(out.String(), "-all") || !strings.Contains(out.String(), "-run") {
+		t.Fatal(out.String())
+	}
+}

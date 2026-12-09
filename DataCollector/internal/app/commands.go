@@ -16,11 +16,11 @@ import (
 	"time"
 )
 
-const Version = "v0.3.1"
+const Version = "v0.3.2"
 
 func Run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: ethvis-collector version|check-connections|probe|init|reset|plan|collect|status|verify|export [--env .env]")
+		return errors.New("usage: ethvis-collector version|check-connections|probe|init|reset|plan|restore-manifest|collect|status|verify|export [--env .env]")
 	}
 	command := args[0]
 	if command == "version" {
@@ -39,6 +39,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	*kind = "votes"
 	execute := new(bool)
 	before := new(string)
+	restoreAll := new(bool)
 	switch command {
 	case "plan":
 		f.StringVar(id, "run", "", "new frozen run id")
@@ -47,6 +48,9 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		f.StringVar(before, "before-run", "", "start strictly before this frozen run, following its oldest parent root")
 	case "collect", "verify", "status":
 		f.StringVar(id, "run", "", "frozen run id")
+	case "restore-manifest":
+		f.StringVar(id, "run", "", "registered run whose local manifest should be restored")
+		f.BoolVar(restoreAll, "all", false, "restore all registered manifests from PostgreSQL; no raw archives")
 	case "export":
 		f.StringVar(id, "run", "", "verified frozen run id")
 		f.StringVar(output, "output", "", "new directory for complete offline verification package")
@@ -83,6 +87,22 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		return beacon.NewSource(c).Probe(ctx)
 	case "init":
 		return pipeline.Initialize(ctx, c)
+	case "restore-manifest":
+		if *restoreAll {
+			if *id != "" {
+				return errors.New("choose --all or --run, not both")
+			}
+			reports, err := pipeline.RestoreAllManifests(ctx, c)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(reports)
+		}
+		report, err := pipeline.RestoreManifest(ctx, c, *id)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(report)
 	case "reset":
 		return Reset(ctx, c, *execute, out)
 	case "plan":
