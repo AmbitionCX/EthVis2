@@ -117,6 +117,22 @@ WORKERS=1 STATE_WORKERS=1 HTTP_TIMEOUT_SECONDS=10000 \
 
 Go `verify` 应用于每个批次。Export 是创建离线核验副本，不是把数据正式写入数据库所必需的步骤；Node verifier 用另一份实现重算 bits/成员位置/SSZ data root，能发现行数校验发现不了的映射错误。Export + Node 不影响下一批采集，适合首轮、新 fork、解析逻辑变化时完整执行；大批次会产生额外磁盘与扫描成本，需按实际核验要求安排。现有 verifier 是完整核验，尚无“随机抽样核验”开关。
 
+## 多批次自动回填
+
+已完成 `votes_pre8` 后，可用新脚本继续到指定编号。先预览，再执行：
+
+```bash
+bash scripts/backfill.sh --start 9 --end 20 --dry-run
+```
+
+```bash
+bash scripts/backfill.sh --start 9 --end 20
+```
+
+如果第 8 批还没完成，用 `--start 8` 恢复它。默认每批 10000 块，依次 Plan → Collect → Status → Go Verify，Verify 完整成功才增加编号。默认 WORKERS=1、STATE_WORKERS=1、HTTP_TIMEOUT_SECONDS=10000；瞬态 Collect 错误最多尝试 3 次、间隔 300 秒；磁盘满、权限、配置/校验错误立即停止。不会 reset/init/export，也不会启动 Node 核验。
+
+日志在 `var/backfill/latest/`，最新状态见 `progress.json`；失败见 `failure.json`，其 resume_start 指明恢复编号。更改 prefix/blocks/env 后不能直接当成原批次恢复。后台运行、systemd 示例和故障定位见 [连续回填说明](docs/BACKFILL_AUTOMATION.md)。脚本已有假采集器故障注入测试，本轮没有启动真实采集。
+
 ## 两个 profile 与完成语义
 
 | profile | 必需数据 | 不包含 |
